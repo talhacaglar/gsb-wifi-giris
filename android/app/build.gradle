@@ -1,0 +1,41 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Imza: GitHub Actions'ta KEYSTORE_FILE / KEYSTORE_PASS (repo secret) varsa kalici anahtarla,
+// yoksa Android'in debug anahtariyla imzalanir (yine kurulabilir).
+def ksFile = System.getenv('KEYSTORE_FILE')
+// Her derleme bir oncekinin uzerine kurulabilsin diye surum numarasi derleme sirasindan gelir.
+def runNo = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
+
+android {
+    namespace 'com.gsbgiris.app'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.gsbgiris.app'
+        minSdk 24
+        targetSdk 34
+        versionCode runNo
+        versionName "1.0.${runNo}"
+    }
+
+    signingConfigs {
+        if (ksFile) {
+            kalici {
+                storeFile file(ksFile)
+                storePassword System.getenv('KEYSTORE_PASS')
+                keyAlias System.getenv('KEY_ALIAS') ?: 'gsbgiris'
+                keyPassword System.getenv('KEYSTORE_PASS')
+                storeType 'pkcs12'
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig ksFile ? signingConfigs.kalici : signingConfigs.debug
+        }
+    }
+}

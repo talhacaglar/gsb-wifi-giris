@@ -1,0 +1,15 @@
+# Windows
+windows/bin/
+
+# Android
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.iml
+
+# Imza anahtarlari asla repoya girmez
+*.p12
+*.jks
+*.keystore
