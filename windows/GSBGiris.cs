@@ -200,7 +200,7 @@ namespace GsbGiris
                 if (msg.Length == 0 && idx != null) msg = PortalMessage(idx.Html);
                 if (msg.Length > 0) Warn("Portal mesajı: " + msg);
 
-                if (IsSessionLimit(res.Html, msg) || (idx != null && IsSessionLimit(idx.Html, "")))
+                if (IsSessionLimit(res.Html, msg, res.Url) || (idx != null && IsSessionLimit(idx.Html, "", idx.Url)))
                 {
                     if (triedTakeover)
                     {
@@ -411,9 +411,11 @@ namespace GsbGiris
         static readonly string SessWords = @"oturum|session|cihaz|device|baglanti|connection|login";
         static readonly string LimitWords = @"baska|diger|another|other|maksimum|maximum|limit|sinir|zaten|already|es ?zamanli|concurrent|aktif|active|acik oturum|kullanimda|in use|halihazirda|devam eden|mevcut";
 
-        static bool IsSessionLimit(string html, string msg)
+        static bool IsSessionLimit(string html, string msg, string url = "")
         {
+            if (Regex.IsMatch((url ?? "").ToLowerInvariant(), "maksimumcihaz|cihazhakki|maxdevice|sessionlimit")) return true;
             string t = Fold(msg.Length > 0 ? msg : VisibleText(html));
+            if (Regex.IsMatch(t, "maksimum giris|giris sayisi|cihaz hakk|birden fazla cihaz|onceki oturumunuzu")) return true;
             string rx = "(" + SessWords + ")[^.!?\\n|]{0,120}(" + LimitWords + ")|(" + LimitWords + ")[^.!?\\n|]{0,120}(" + SessWords + ")";
             return Regex.IsMatch(t, rx);
         }

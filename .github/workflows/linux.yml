@@ -1,0 +1,32 @@
+name: Linux kontrol
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'linux/**'
+      - '.github/workflows/linux.yml'
+  workflow_dispatch:
+
+jobs:
+  kontrol:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sozdizimi
+        run: |
+          python3 -m py_compile linux/gsbgiris.py
+          sh -n linux/kur.sh
+
+      - name: Kurulum ve calistirma
+        env:
+          LANG: C
+        run: |
+          sh linux/kur.sh
+          test -x "$HOME/.local/bin/gsbgiris"
+          test -f "$HOME/.local/share/applications/gsbgiris.desktop"
+          "$HOME/.local/bin/gsbgiris" --yardim
+          "$HOME/.local/bin/gsbgiris" --kontrol < /dev/null
+          sh linux/kur.sh --kaldir
+          test ! -e "$HOME/.local/bin/gsbgiris"

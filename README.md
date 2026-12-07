@@ -3,7 +3,8 @@
 GSB (KYK yurt) WiFi portalına tek dokunuşla giriş yapar. **Resmi değildir**, GSB/KYK ile bir bağı yoktur; yalnızca kendi hesabınla girişi otomatikleştirir.
 
 - Hesabın başka bir cihazda açıksa, portal üzerinden o oturumu kapatmayı dener ve tekrar giriş yapar.
-- TC ve şifre yalnızca senin cihazında, şifreli tutulur (Windows: DPAPI, Android: Android Keystore). Portal (`wifi.gsb.gov.tr`) dışında hiçbir yere gönderilmez.
+- Windows, Linux ve Android sürümleri var.
+- TC ve şifre yalnızca senin cihazında, şifreli tutulur (Windows: DPAPI, Linux: sistem anahtarlığı, Android: Android Keystore). Portal (`wifi.gsb.gov.tr`) dışında hiçbir yere gönderilmez.
 
 ## Windows (`windows/`)
 
@@ -33,6 +34,30 @@ cd windows
 Son çalıştırmanın kaydı: `%APPDATA%\GSBGiris\log\kayit.txt` (TC ve şifre maskelenir).
 
 Kaldırmak için: Görev Zamanlayıcı'dan "GSB WiFi Giris" görevini ve `C:\Program Files\GSBGiris` klasörünü sil; `hosts` dosyasında `GSBGiris` / `GSB-portal` bölümleri varsa onları da kaldır.
+
+## Linux (`linux/`)
+
+Tek dosyalık Python 3 programı (ek paket gerekmez). Windows sürümüyle aynı akış:
+
+1. İlk iş VPN'e bakar: Cloudflare WARP (`warp-cli`), NetworkManager WireGuard bağlantısı ya da `wg-quick` (ör. wgcf) açıksa kapatır.
+2. GSB DNS portal adını çözemezse bilinen portal adresini kullanır (`/etc/hosts`'a dokunmaz).
+3. Portala giriş yapar (gerekirse diğer cihazdaki oturumu kapatır) ve internet gelene kadar bekler.
+4. VPN'i açar ve tünelin çalıştığını (`warp=on`) doğrular; çalışmıyorsa 3 kez yeniden dener.
+
+Kurulum (root gerekmez):
+
+```sh
+git clone https://github.com/talhacaglar/gsb-wifi-giris.git
+cd gsb-wifi-giris/linux
+sh kur.sh
+```
+
+Menüye ve masaüstüne **GSB WiFi Giriş** kısayolu eklenir; terminalden `gsbgiris` ile de çalışır (`gsbgiris --kontrol` yalnızca durumu gösterir, `gsbgiris --sifirla` kayıtlı bilgileri siler).
+
+- TC ve şifre sistem anahtarlığında (`secret-tool` / GNOME Keyring, KWallet) şifreli saklanır; `secret-tool` yoksa yalnızca senin okuyabileceğin bir dosyada (`~/.config/gsbgiris/bilgiler.json`, izin 600).
+- `wg-quick` kullanıyorsan açıp kapatmak için `sudo` şifresi sorulur; `warp-cli` ve NetworkManager şifre istemez.
+- VPN'i elle seçmek için `~/.config/gsbgiris/ayarlar.conf` dosyasına `vpn = warp`, `vpn = wg:wgcf`, `vpn = nm:<bağlantı adı>` ya da `vpn = yok` yaz. Kendi komutların için `vpn = komut` ve `vpn_ac = ...`, `vpn_kapat = ...`, `vpn_durum = ...` satırlarını kullan.
+- Kayıt: `~/.local/state/gsbgiris/kayit.txt` (TC ve şifre maskelenir). Kaldırmak için: `sh kur.sh --kaldir`.
 
 ## Android (`android/`)
 

@@ -93,7 +93,7 @@ final class PortalClient {
             if (msg.isEmpty() && idx != null) msg = portalMessage(idx.html);
             if (!msg.isEmpty()) log.line(WARN, "Portal mesajı: " + msg);
 
-            if (isSessionLimit(res.html, msg) || (idx != null && isSessionLimit(idx.html, ""))) {
+            if (isSessionLimit(res.html, msg, res.url) || (idx != null && isSessionLimit(idx.html, "", idx.url))) {
                 if (triedTakeover) {
                     log.line(ERR, "Diğer cihazdaki oturum kapatılamadı. O cihazda portaldan çıkış yapıp tekrar dene.");
                     return false;
@@ -265,8 +265,10 @@ final class PortalClient {
     private static final String SESS = "oturum|session|cihaz|device|baglanti|connection|login";
     private static final String LIMIT = "baska|diger|another|other|maksimum|maximum|limit|sinir|zaten|already|es ?zamanli|concurrent|aktif|active|acik oturum|kullanimda|in use|halihazirda|devam eden|mevcut";
 
-    private static boolean isSessionLimit(String html, String msg) {
+    private static boolean isSessionLimit(String html, String msg, String url) {
+        if (find(url == null ? "" : url.toLowerCase(Locale.ROOT), "maksimumcihaz|cihazhakki|maxdevice|sessionlimit")) return true;
         String t = fold(!msg.isEmpty() ? msg : visibleText(html));
+        if (find(t, "maksimum giris|giris sayisi|cihaz hakk|birden fazla cihaz|onceki oturumunuzu")) return true;
         return find(t, "(" + SESS + ")[^.!?\\n|]{0,120}(" + LIMIT + ")|(" + LIMIT + ")[^.!?\\n|]{0,120}(" + SESS + ")");
     }
 
