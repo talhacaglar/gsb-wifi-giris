@@ -10,11 +10,12 @@ GSB (KYK yurt) WiFi portalına tek dokunuşla giriş yapar. **Resmi değildir**,
 Tek tıkla portala giriş yapar; giriş bitene kadar WireSock'u (Discord) kapalı tutar, sonra açar.
 
 Ne yapar:
-1. Portalı kontrol eder; zaten giriş yapılmışsa ve internet varsa doğrudan 4. adıma geçer.
-2. Giriş sırasında WireSock hizmetini (`wiresock-client-service`) durdurur.
-3. Portala giriş yapar (gerekirse diğer cihazdaki oturumu kapatır) ve internet gelene kadar bekler.
-4. Discord adreslerinden biri Türk Telekom'un engel sunucusuna yönleniyorsa, doğru adresi `hosts` dosyasına yazar (`GSBGiris` işaretli bölüm).
-5. "WireSock Secure Connect" penceresi açıksa kapatır (hizmetle çakışıyor) ve WireSock'u başlatır.
+1. İlk iş WireSock'a bakar: hizmet, "WireSock Secure Connect" penceresi ya da ayrı bir `wiresock-client` işlemi açıksa kapatır.
+2. GSB DNS'i portal adını çözemezse bilinen portal adresini `hosts` dosyasına yazar (`GSB-portal` bölümü).
+3. Portalı kontrol eder; zaten giriş yapılmışsa ve internet varsa doğrudan 5. adıma geçer.
+4. Portala giriş yapar (gerekirse diğer cihazdaki oturumu kapatır) ve internet gelene kadar bekler.
+5. Discord adreslerinden biri Türk Telekom'un engel sunucusuna yönleniyorsa, doğru adresi `hosts` dosyasına yazar (`GSBGiris` bölümü).
+6. WireSock'u başlatır ve tünelin gerçekten çalıştığını (`warp=on`) doğrular; çalışmıyorsa 3 kez yeniden başlatır.
 
 Kurulum (PowerShell 7 ve Windows'la gelen .NET Framework 4.8 yeterli, ek indirme yok):
 
@@ -31,7 +32,7 @@ cd windows
 İlk çalıştırmada TC ve portal şifresini bir kez sorar ve `%APPDATA%\GSBGiris\bilgiler.dat` dosyasına şifreli kaydeder.
 Son çalıştırmanın kaydı: `%APPDATA%\GSBGiris\log\kayit.txt` (TC ve şifre maskelenir).
 
-Kaldırmak için: Görev Zamanlayıcı'dan "GSB WiFi Giris" görevini ve `C:\Program Files\GSBGiris` klasörünü sil; `hosts` dosyasında `GSBGiris` bölümü varsa onu da kaldır.
+Kaldırmak için: Görev Zamanlayıcı'dan "GSB WiFi Giris" görevini ve `C:\Program Files\GSBGiris` klasörünü sil; `hosts` dosyasında `GSBGiris` / `GSB-portal` bölümleri varsa onları da kaldır.
 
 ## Android (`android/`)
 

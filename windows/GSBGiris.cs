@@ -1,4 +1,4 @@
-// GSB WiFi otomatik portal girisi + WireSock (Discord) yonetimi
+﻿// GSB WiFi otomatik portal girisi + WireSock (Discord) yonetimi
 // Akis: portal kontrol -> (gerekirse) WireSock durdur -> portala giris (diger cihaz oturumunu kapatmayi dener)
 //       -> internet gelene kadar bekle -> WireSock baslat.
 // Derleme: build.ps1 (Windows'un kendi .NET Framework csc.exe'si ile, ek indirme yok)
@@ -9,6 +9,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.ServiceProcess;
@@ -108,9 +109,24 @@ namespace GsbGiris
         {
             if (!IsAdmin()) Warn("Yönetici olarak çalışmıyor; WireSock açılıp kapatılamayabilir.");
 
+            // Ilk is: WireSock aciksa (hizmet, pencere ya da ayri islem) kapat; portal kontrolune karismasin.
+            EnsureWireSockOff();
+            EnsurePortalDns();
+
             Info("Portal kontrol ediliyor...");
             Page p = WaitForPortal();
-            if (p == null) { Err("GSB portalına ulaşılamadı. GSBWIFI ağına bağlı olduğundan emin ol."); return false; }
+            if (p == null)
+            {
+                if (InternetOk())
+                {
+                    // Internet zaten var (giris yapilmis ya da GSB aginda degiliz): giris gerekmiyor.
+                    Ok("Portala ulaşılamadı ama internet var; giriş gerekmiyor.");
+                    FixDiscordDns();
+                    return StartWireSock();
+                }
+                Err("GSB portalına ulaşılamadı. GSBWIFI ağına bağlı olduğundan emin ol.");
+                return false;
+            }
 
             if (IsLoggedIn(p) && InternetOk())
             {
@@ -119,7 +135,6 @@ namespace GsbGiris
                 return StartWireSock();
             }
 
-            StopWireSock();
             if (!LoadCreds()) return false;
             if (!Login()) return false;
 
@@ -139,6 +154,11 @@ namespace GsbGiris
             Info("Portal oturumu   : " + (IsLoggedIn(p) ? "giriş yapılmış" : "giriş yapılmamış"));
             Info("İnternet         : " + (InternetOk() ? "var" : "yok"));
             Info("WireSock hizmeti : " + ServiceStatusText());
+            if (ServiceStatusText() == "Running")
+            {
+                int t = WaitTunnel(0);
+                Info("WireSock tüneli  : " + (t > 0 ? "çalışıyor (warp=on)" : t < 0 ? "test edilemedi" : "ÇALIŞMIYOR"));
+            }
             Info("Kayıtlı bilgiler : " + (File.Exists(CredFile) ? "var (şifreli)" : "yok"));
             Info("Yönetici modu    : " + (IsAdmin() ? "evet" : "hayır"));
             if (p != null && !IsLoggedIn(p))
@@ -652,6 +672,7 @@ namespace GsbGiris
             {
                 Page p = Get(PortalBase + "index.html", "durum", 5000);
                 if (p != null && p.Status < 500) return p;
+                if (InternetOk()) return null; // internet varsa portali beklemeye gerek yok
                 if (i == 0) Warn("Portala ulaşılamıyor; Wi-Fi bağlantısı bekleniyor (30 sn'ye kadar)...");
                 Thread.Sleep(2000);
             }
@@ -697,28 +718,168 @@ namespace GsbGiris
             catch (Exception ex) { return "bulunamadı (" + Inner(ex) + ")"; }
         }
 
-        static void StopWireSock()
+        static int ProcCount(string name)
+        {
+            var ps = System.Diagnostics.Process.GetProcessesByName(name);
+            foreach (var pr in ps) pr.Dispose();
+            return ps.Length;
+        }
+
+        // Ilk adim: WireSock hangi bicimde aciksa kapat (hizmet, "WireSock Secure Connect" penceresi
+        // ya da elle/SplitWire ile baslatilmis wiresock-client islemi). Hepsi kapaninca devam edilir.
+        static void EnsureWireSockOff()
+        {
+            Info("WireSock kontrol ediliyor...");
+            string svc = ServiceStatusText();
+            bool svcOn = svc == "Running" || svc == "StartPending" || svc == "StopPending" || svc == "Paused"
+                         || svc == "PausePending" || svc == "ContinuePending";
+            int gui = ProcCount("WiresockConnect"), cli = ProcCount("wiresock-client");
+            Log("WireSock durumu: hizmet=" + svc + " pencere=" + gui + " islem=" + cli);
+            if (!svcOn && gui == 0 && cli == 0) { Ok("WireSock kapalı (giriş bitene kadar kapalı kalacak)."); return; }
+
+            Info("WireSock açık; portal girişi bitene kadar kapatılıyor...");
+            if (svcOn)
+            {
+                try
+                {
+                    using (var sc = new ServiceController(ServiceName))
+                    {
+                        if (sc.Status == ServiceControllerStatus.StartPending) sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(5));
+                        sc.Refresh();
+                        if (sc.Status != ServiceControllerStatus.Stopped && sc.Status != ServiceControllerStatus.StopPending) sc.Stop();
+                        sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(15));
+                    }
+                }
+                catch (System.ServiceProcess.TimeoutException) { Log("WireSock hizmeti zamanında durmadı, işlem kapatılacak"); }
+                catch (Exception ex) { Log("EnsureWireSockOff hizmet: " + ex); }
+            }
+            if (gui > 0) CloseWireSockGui();
+
+            // Geriye kalan wiresock-client islemlerini kapat ve tamamen kapanmasini bekle.
+            DateTime until = DateTime.Now.AddSeconds(8);
+            while (true)
+            {
+                var left = System.Diagnostics.Process.GetProcessesByName("wiresock-client");
+                if (left.Length == 0) break;
+                foreach (var pr in left) { try { pr.Kill(); pr.WaitForExit(2000); } catch (Exception ex) { Log("wiresock-client kapatma: " + ex.Message); } finally { pr.Dispose(); } }
+                if (DateTime.Now > until) break;
+                Thread.Sleep(300);
+            }
+
+            svc = ServiceStatusText();
+            bool still = svc == "Running" || svc == "StartPending" || ProcCount("wiresock-client") > 0 || ProcCount("WiresockConnect") > 0;
+            if (still) { Warn("WireSock tam kapatılamadı (" + svc + "); yine de devam ediliyor."); Log("EnsureWireSockOff: kapanmadi, hizmet=" + svc); }
+            else { Ok("WireSock kapatıldı."); Thread.Sleep(1500); } // ag yiginin toparlanmasi icin kisa bekleme
+        }
+
+        // WireSock'u baslatir ve tunelin GERCEKTEN calistigini dogrular (hizmetin "Running" olmasi yetmez:
+        // giristen hemen sonra baslarsa Cloudflare adresini yanlis cozup olu bir tunelle acik kalabiliyor).
+        static bool StartWireSock()
+        {
+            WaitWarpEndpointDns();
+            for (int round = 1; round <= 3; round++)
+            {
+                if (!StartWireSockService()) return false;
+                Info("WireSock tüneli kontrol ediliyor...");
+                int r = WaitTunnel(20);
+                if (r > 0) { Ok("WireSock tüneli çalışıyor, Discord kullanılabilir."); return true; }
+                if (r < 0) { Warn("Tünel doğrulanamadı (test aracı yok); WireSock açık bırakıldı."); return true; }
+                if (round < 3)
+                {
+                    Warn("WireSock açık ama tünel bağlanmadı; yeniden başlatılıyor (" + (round + 1) + "/3)...");
+                    StopWireSockService();
+                    Thread.Sleep(2000);
+                    WaitWarpEndpointDns();
+                }
+            }
+            Err("WireSock açıldı ama tünel bağlanmadı. İnternet çalışıyor; birkaç dakika sonra kısayola tekrar tıkla.");
+            return false;
+        }
+
+        static void StopWireSockService()
         {
             try
             {
                 using (var sc = new ServiceController(ServiceName))
                 {
-                    if (sc.Status == ServiceControllerStatus.Stopped) { Ok("WireSock kapalı (giriş bitene kadar kapalı kalacak)."); return; }
-                    Info("WireSock giriş bitene kadar durduruluyor...");
-                    if (sc.Status != ServiceControllerStatus.StopPending) sc.Stop();
+                    if (sc.Status != ServiceControllerStatus.Stopped && sc.Status != ServiceControllerStatus.StopPending) sc.Stop();
                     sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(15));
-                    Ok("WireSock durduruldu.");
                 }
             }
-            catch (System.ServiceProcess.TimeoutException)
-            {
-                Warn("WireSock zamanında durmadı, işlemi kapatılıyor...");
-                foreach (var pr in System.Diagnostics.Process.GetProcessesByName("wiresock-client")) { try { pr.Kill(); } catch { } }
-            }
-            catch (Exception ex) { Warn("WireSock durdurulamadı: " + Inner(ex)); Log("StopWireSock: " + ex); }
+            catch (Exception ex) { Log("StopWireSockService: " + ex.Message); }
+            foreach (var pr in System.Diagnostics.Process.GetProcessesByName("wiresock-client")) { try { pr.Kill(); pr.WaitForExit(2000); } catch { } finally { pr.Dispose(); } }
         }
 
-        static bool StartWireSock()
+        // WireSock uc noktasi (engage.cloudflareclient.com) dogru (Cloudflare 162.159.x) cozulene kadar bekle.
+        static void WaitWarpEndpointDns()
+        {
+            DateTime until = DateTime.Now.AddSeconds(15);
+            while (true)
+            {
+                string got = "";
+                try
+                {
+                    DnsFlushResolverCache();
+                    var ips = Dns.GetHostAddresses("engage.cloudflareclient.com");
+                    got = string.Join(",", ips.Select(a => a.ToString()));
+                    if (ips.Any(a => a.AddressFamily == AddressFamily.InterNetwork && a.ToString().StartsWith("162.159."))) { Log("WARP uç noktası: " + got); return; }
+                }
+                catch (Exception ex) { got = ex.Message; }
+                if (DateTime.Now > until) { Log("WARP uç noktası doğru çözülemedi: " + got); return; }
+                Thread.Sleep(1500);
+            }
+        }
+
+        // 1: tunel calisiyor, 0: calismiyor, -1: test edilemiyor. Test: AllowedApps'teki "Discord.exe" adiyla
+        // calisan curl kopyasi Cloudflare'e sorar; tunelden gidiyorsa yanit "warp=on" icerir.
+        static int WaitTunnel(int seconds)
+        {
+            string probe = TunnelProbeExe();
+            if (probe == null) return -1;
+            DateTime until = DateTime.Now.AddSeconds(seconds);
+            while (true)
+            {
+                string outp = RunCapture(probe, "-s --max-time 5 https://1.1.1.1/cdn-cgi/trace", 8000);
+                Match m = Regex.Match(outp ?? "", @"warp=(\w+)");
+                Log("Tünel testi: " + (m.Success ? m.Value : "yanıt yok"));
+                if (m.Success && m.Groups[1].Value != "off") return 1;
+                if (DateTime.Now > until) return 0;
+                Thread.Sleep(2000);
+            }
+        }
+
+        static string TunnelProbeExe()
+        {
+            try
+            {
+                string src = Path.Combine(Environment.SystemDirectory, "curl.exe");
+                if (!File.Exists(src)) return null;
+                string dir = Path.Combine(DataDir, "tunel-testi");
+                string dst = Path.Combine(dir, "Discord.exe");
+                Directory.CreateDirectory(dir);
+                if (!File.Exists(dst) || new FileInfo(dst).Length != new FileInfo(src).Length) File.Copy(src, dst, true);
+                return dst;
+            }
+            catch (Exception ex) { Log("Tünel test aracı hazırlanamadı: " + ex.Message); return null; }
+        }
+
+        static string RunCapture(string exe, string args, int timeoutMs)
+        {
+            try
+            {
+                var psi = new System.Diagnostics.ProcessStartInfo(exe, args);
+                psi.UseShellExecute = false; psi.CreateNoWindow = true; psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
+                using (var pr = System.Diagnostics.Process.Start(psi))
+                {
+                    var task = pr.StandardOutput.ReadToEndAsync();
+                    if (!pr.WaitForExit(timeoutMs)) { try { pr.Kill(); } catch { } return ""; }
+                    return task.Wait(1000) ? task.Result : "";
+                }
+            }
+            catch (Exception ex) { Log("RunCapture: " + ex.Message); return ""; }
+        }
+
+        static bool StartWireSockService()
         {
             for (int attempt = 1; attempt <= 3; attempt++)
             {
@@ -727,7 +888,7 @@ namespace GsbGiris
                     using (var sc = new ServiceController(ServiceName))
                     {
                         sc.Refresh();
-                        if (sc.Status == ServiceControllerStatus.Running) { Ok("WireSock açık, Discord kullanılabilir."); return true; }
+                        if (sc.Status == ServiceControllerStatus.Running) { Ok("WireSock hizmeti açık."); return true; }
                         Info(attempt == 1 ? "WireSock başlatılıyor..." : "WireSock tekrar başlatılıyor (" + attempt + "/3)...");
                         CloseWireSockGui();
                         if (sc.Status == ServiceControllerStatus.StopPending) sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(10));
@@ -736,7 +897,7 @@ namespace GsbGiris
                         sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(15));
                         Thread.Sleep(3000);
                         sc.Refresh();
-                        if (sc.Status == ServiceControllerStatus.Running) { Ok("WireSock açık, Discord kullanılabilir."); return true; }
+                        if (sc.Status == ServiceControllerStatus.Running) { Ok("WireSock hizmeti açık."); return true; }
                     }
                 }
                 catch (System.ServiceProcess.TimeoutException) { Log("WireSock başlatma zaman aşımı"); }
@@ -850,14 +1011,62 @@ namespace GsbGiris
             return new List<string>();
         }
 
-        static string RemoveHostsBlock(string text)
+        static string RemoveHostsBlock(string text) { return RemoveHostsBlock(text, HostsBegin, HostsEnd); }
+
+        static string RemoveHostsBlock(string text, string begin, string endMark)
         {
-            int a = text.IndexOf(HostsBegin, StringComparison.Ordinal);
+            int a = text.IndexOf(begin, StringComparison.Ordinal);
             if (a < 0) return text;
-            int b = text.IndexOf(HostsEnd, a, StringComparison.Ordinal);
+            int b = text.IndexOf(endMark, a, StringComparison.Ordinal);
             if (b < 0) return text.Substring(0, a).TrimEnd() + "\r\n";
-            int end = b + HostsEnd.Length;
+            int end = b + endMark.Length;
             return (text.Substring(0, a).TrimEnd() + "\r\n" + text.Substring(end).TrimStart('\r', '\n')).TrimEnd() + "\r\n";
+        }
+
+        // GSB DNS'i bazen (ozellikle giristen sonra) portal adina yanit vermiyor. O zaman bilinen portal adresini
+        // hosts'a ayri bir bolumle yaz; her calismada once kaldirip gercek DNS'i yeniden dener (adres degisirse ogrenir).
+        const string PortalHostsBegin = "# >>> GSB-portal: GSB DNS portal adini cozemediginde (GSBGiris, otomatik)";
+        const string PortalHostsEnd = "# <<< GSB-portal";
+        const string DefaultPortalIp = "10.106.7.25";
+
+        static void EnsurePortalDns()
+        {
+            if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GSBGIRIS_TEST_PORTAL"))) return;
+            string host = new Uri(PortalBase).Host;
+            string ipFile = Path.Combine(DataDir, "portal-ip.txt");
+            string original;
+            try { original = File.ReadAllText(HostsPath); } catch (Exception ex) { Log("hosts okunamadi: " + ex.Message); return; }
+            string without = RemoveHostsBlock(original, PortalHostsBegin, PortalHostsEnd);
+            if (without != original) { if (!WriteHosts(without)) return; FlushDns(); }
+
+            string resolved = null;
+            for (int i = 0; i < 2 && resolved == null; i++)
+            {
+                try
+                {
+                    var a = Dns.GetHostAddresses(host).FirstOrDefault(x => x.AddressFamily == AddressFamily.InterNetwork);
+                    if (a != null) resolved = a.ToString();
+                }
+                catch (Exception ex) { Log("Portal adı çözülemedi: " + Inner(ex)); }
+                if (resolved == null) Thread.Sleep(1000);
+            }
+            if (resolved != null)
+            {
+                Log("Portal adı çözüldü: " + resolved);
+                if (resolved.StartsWith("10.")) { try { File.WriteAllText(ipFile, resolved); } catch { } }
+                return;
+            }
+
+            string ip = DefaultPortalIp;
+            try
+            {
+                IPAddress learned;
+                if (File.Exists(ipFile) && IPAddress.TryParse(File.ReadAllText(ipFile).Trim(), out learned)) ip = learned.ToString();
+            }
+            catch { }
+            Warn("GSB DNS portal adresini çözemedi; bilinen adres kullanılıyor (" + ip + ").");
+            string text = without.TrimEnd() + "\r\n" + PortalHostsBegin + "\r\n" + ip + " " + host + "\r\n" + PortalHostsEnd + "\r\n";
+            if (WriteHosts(text)) FlushDns();
         }
 
         static bool WriteHosts(string text)
